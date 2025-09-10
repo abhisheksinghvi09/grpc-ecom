@@ -14,19 +14,19 @@ import (
 
 func main() {
 	// Read .env file as environment variables
-	err := godotenv.Load()
+	err := godotenv.Load("../.env")
 	if err != nil {
 		log.Println(".env file not found, using environment variables")
 	}
 
 	// DB URL
-	dbURL := os.Getenv("DB_URL")
+	dbURL := os.Getenv("USER_DB_URL")
 	if dbURL == "" {
 		log.Fatal("DB_URL is required")
 	}
 
 	// JWT Secret
-	jwtSecret := os.Getenv("JWT_SECRET")
+	jwtSecret := os.Getenv("USER_JWT_SECRET")
 	if jwtSecret == "" {
 		log.Fatal("JWT_SECRET is required")
 	}
