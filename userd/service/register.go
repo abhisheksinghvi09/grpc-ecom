@@ -36,6 +36,9 @@ func (s *service) Register(ctx context.Context, req *user.RegisterRequest) (*use
 		return nil, err
 	}
 
+	ctx, span := s.trace.Start(ctx, "Register")
+	defer span.End()
+
 	return &user.RegisterResponse{
 		UserId: resUser.ID,
 	}, nil

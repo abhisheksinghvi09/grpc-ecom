@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net"
 	"os"
@@ -9,8 +10,24 @@ import (
 	"github.com/abhisheksinghvi09/grpc-ecom/userd/db"
 	"github.com/abhisheksinghvi09/grpc-ecom/userd/service"
 	"github.com/joho/godotenv"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/sdk/resource"
+	"go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
 	"google.golang.org/grpc"
 )
+
+const (
+	serviceName = "userd"
+	metricsPort = ":9091"
+)
+
+// // Register Metrics
+// var (
+// 	grpcMetrics = grpcprom.NewServerMetrics()
+// )
 
 func main() {
 	// Read .env file as environment variables
@@ -34,9 +51,30 @@ func main() {
 	// Initialized Database
 	dbProvider := db.New(dbURL)
 
-	// Create a new gRPC server
-	server := grpc.NewServer()
+	ctx := context.Background()
+	exporter, err := otlptracegrpc.New(ctx, otlptracegrpc.WithInsecure(), otlptracegrpc.WithEndpoint("localhost:4317"))
+	if err != nil {
+		log.Fatalf("failed to create OTLP trace exporter: %v", err)
+	}
 
+	tracerProvider := trace.NewTracerProvider(
+		trace.WithBatcher(exporter),
+		trace.WithResource(resource.NewWithAttributes(
+			semconv.SchemaURL,
+			semconv.ServiceNameKey.String("userd"),
+		)),
+	)
+
+	otel.SetTracerProvider(tracerProvider)
+
+	serverHandler := otelgrpc.NewServerHandler(
+		otelgrpc.WithTracerProvider(tracerProvider),
+	)
+	server := grpc.NewServer(
+		grpc.StatsHandler(serverHandler),
+	)
+
+	//Register UserService with gRPC
 	//Register UserService with gRPC
 	UserService := service.New(
 		service.Config{

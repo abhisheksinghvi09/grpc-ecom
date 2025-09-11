@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net"
 	"os"
@@ -9,9 +10,26 @@ import (
 	"github.com/abhisheksinghvi09/grpc-ecom/orderd/internal/service"
 	order "github.com/abhisheksinghvi09/grpc-ecom/pb/proto/order/v1"
 	user "github.com/abhisheksinghvi09/grpc-ecom/pb/proto/user/v1"
+	grpcprom "github.com/grpc-ecosystem/go-grpc-prometheus"
 	"github.com/joho/godotenv"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/sdk/resource"
+	"go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+)
+
+const (
+	serviceName = "oderd"
+	metricsPort = ":9092"
+)
+
+// Register Metrics
+var (
+	grpcMetrics = grpcprom.NewServerMetrics()
 )
 
 func main() {
@@ -26,8 +44,54 @@ func main() {
 	if dbURL == "" {
 		log.Fatal("ORDER_DB_URL is required")
 	}
+
+	// Jaegar URL
+	jaegerURL := os.Getenv("USER_JAEGER_URL")
+	if jaegerURL == "" {
+		log.Fatal("USER_JAEGER_URL is required")
+	}
+
 	// Initialize database
 	dbProvider := db.New(dbURL)
+
+	ctx := context.Background()
+	exporter, err := otlptracegrpc.New(ctx, otlptracegrpc.WithInsecure(), otlptracegrpc.WithEndpoint(jaegerURL))
+	if err != nil {
+		log.Fatalf("failed to create OTLP trace exporter: %v", err)
+	}
+
+	tracerProvider := trace.NewTracerProvider(
+		trace.WithBatcher(exporter),
+		trace.WithResource(resource.NewWithAttributes(
+			semconv.SchemaURL,
+			semconv.ServiceNameKey.String(serviceName),
+		)),
+	)
+
+	defer func() {
+		tracerProvider.Shutdown(context.Background())
+	}()
+
+	otel.SetTracerProvider(tracerProvider)
+
+	serverHandler := otelgrpc.NewServerHandler(
+		otelgrpc.WithTracerProvider(tracerProvider),
+	)
+	server := grpc.NewServer(
+		grpc.StatsHandler(serverHandler),
+		grpc.ChainUnaryInterceptor(
+			grpcMetrics.UnaryServerInterceptor(),
+		),
+		grpc.ChainStreamInterceptor(
+			grpcMetrics.StreamServerInterceptor(),
+		),
+	)
+
+	defer func() {
+		tracerProvider.Shutdown(context.Background())
+	}()
+
+	otel.SetTracerProvider(tracerProvider)
 
 	// Get User Service URL
 	userServiceURL := os.Getenv("USER_SERVICE_URL")
@@ -50,14 +114,15 @@ func main() {
 	userServiceClient := user.NewUserServiceClient(grpcConn)
 
 	// Create a new gRPC server
-	server := grpc.NewServer()
+	server = grpc.NewServer()
 
 	// Register OrderService with gRPC
 	orderService := service.New(
 		service.Config{},
 		service.Dependencies{
-			DBProvider:  dbProvider,
-			UserService: userServiceClient,
+			DBProvider:    dbProvider,
+			UserService:   userServiceClient,
+			TraceProvider: tracerProvider,
 		},
 	)
 	order.RegisterOrderServiceServer(server, orderService)

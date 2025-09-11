@@ -5,6 +5,7 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/plugin/opentelemetry/tracing"
 )
 
 // Provider defines the interface for the database provider
@@ -24,6 +25,10 @@ func New(dbURL string) Provider {
 	db, err := gorm.Open(postgres.Open(dbURL), &gorm.Config{})
 	if err != nil {
 		log.Fatalf("Failed to connet to database: %v", err)
+	}
+
+	if err := db.Use(tracing.NewPlugin()); err != nil {
+		log.Fatalf("Failed to use tracing plugin: %v", err)
 	}
 
 	// Auto-migrate User model

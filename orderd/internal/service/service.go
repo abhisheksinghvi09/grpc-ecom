@@ -7,6 +7,8 @@ import (
 	"github.com/abhisheksinghvi09/grpc-ecom/orderd/internal/db"
 	order "github.com/abhisheksinghvi09/grpc-ecom/pb/proto/order/v1"
 	user "github.com/abhisheksinghvi09/grpc-ecom/pb/proto/user/v1"
+	"go.opentelemetry.io/otel/sdk/trace"
+	otrace "go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -19,7 +21,8 @@ type Dependencies struct {
 	DBProvider db.Provider
 
 	// UserService user.Service
-	UserService user.UserServiceClient
+	UserService   user.UserServiceClient
+	TraceProvider *trace.TracerProvider
 }
 
 // Service implements the Order service
@@ -30,13 +33,17 @@ type Service interface {
 type service struct {
 	Config
 	Dependencies
+
+	trace otrace.Tracer
 }
 
 // New creates a new Order service
 func New(cfg Config, deps Dependencies) Service {
+	trace := deps.TraceProvider.Tracer("service")
 	return &service{
 		Config:       cfg,
 		Dependencies: deps,
+		trace:        trace,
 	}
 }
 
