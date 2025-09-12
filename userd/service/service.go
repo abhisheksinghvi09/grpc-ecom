@@ -3,6 +3,7 @@ package service
 import (
 	user "github.com/abhisheksinghvi09/grpc-ecom/pb/proto/user/v1"
 	"github.com/abhisheksinghvi09/grpc-ecom/userd/db"
+	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/sdk/trace"
 	otrace "go.opentelemetry.io/otel/trace"
 )
@@ -30,6 +31,7 @@ type service struct {
 // New creates a new user service
 func New(cfg Config, deps Dependencies) Service {
 	trace := deps.TraceProvider.Tracer("service")
+	prometheus.MustRegister(loginMetrics)
 	return &service{
 		Config:       cfg,
 		Dependencies: deps,

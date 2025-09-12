@@ -23,6 +23,7 @@ func (s *service) GetOrder(ctx context.Context, req *order.GetOrderRequest) (*or
 	}
 	resOrder, err := s.DBProvider.GetOrderById(orderID)
 	if err != nil {
+		ordersFetchedMetrics.WithLabelValues(failedResultLabel, orderID).Inc()
 		return nil, err
 	}
 

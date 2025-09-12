@@ -8,6 +8,7 @@ import (
 	user "github.com/abhisheksinghvi09/grpc-ecom/pb/proto/user/v1"
 	"github.com/abhisheksinghvi09/grpc-ecom/userd/utils"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // Login API to login a user
@@ -27,11 +28,16 @@ func (s *service) Login(ctx context.Context, req *user.LoginRequest) (*user.Logi
 	// Get user by Email
 	resUser, err := s.DBProvider.GetUserByEmail(email)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			loginMetrics.WithLabelValues(userNotFoundResultLabel).Inc()
+			return nil, errors.New("user not found")
+		}
 		return nil, err
 	}
 
 	// Match password
 	if err := bcrypt.CompareHashAndPassword([]byte(resUser.Password), []byte(password)); err != nil {
+		loginMetrics.WithLabelValues(invalidPasswordResultLabel).Inc()
 		return nil, errors.New("invalid Password")
 	}
 
@@ -40,6 +46,7 @@ func (s *service) Login(ctx context.Context, req *user.LoginRequest) (*user.Logi
 	if err != nil {
 		return nil, err
 	}
+	loginMetrics.WithLabelValues(successResultLabel).Inc()
 
 	return &user.LoginResponse{
 		Token: token,

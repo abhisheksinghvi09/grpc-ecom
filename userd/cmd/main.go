@@ -4,12 +4,16 @@ import (
 	"context"
 	"log"
 	"net"
+	"net/http"
 	"os"
 
 	userpb "github.com/abhisheksinghvi09/grpc-ecom/pb/proto/user/v1"
 	"github.com/abhisheksinghvi09/grpc-ecom/userd/db"
 	"github.com/abhisheksinghvi09/grpc-ecom/userd/service"
+	grpcprom "github.com/grpc-ecosystem/go-grpc-prometheus"
 	"github.com/joho/godotenv"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
@@ -17,11 +21,19 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/reflection"
 )
 
 const (
 	serviceName = "userd"
 	metricsPort = ":9091"
+)
+
+// Register Metrics
+var (
+	grpcMetrics = grpcprom.NewServerMetrics()
+	// Create a custom registry for this service to avoid metric name conflicts
+	reg = prometheus.NewRegistry()
 )
 
 // // Register Metrics
@@ -31,28 +43,31 @@ const (
 
 func main() {
 	// Read .env file as environment variables
-	err := godotenv.Load("../.env")
+	err := godotenv.Load()
 	if err != nil {
 		log.Println(".env file not found, using environment variables")
 	}
 
 	// DB URL
-	dbURL := os.Getenv("USER_DB_URL")
+	dbURL := os.Getenv("DB_URL")
 	if dbURL == "" {
 		log.Fatal("DB_URL is required")
 	}
-
 	// JWT Secret
-	jwtSecret := os.Getenv("USER_JWT_SECRET")
+	jwtSecret := os.Getenv("JWT_SECRET")
 	if jwtSecret == "" {
 		log.Fatal("JWT_SECRET is required")
 	}
-
-	// Initialized Database
+	// Jaeger URL
+	jaegerURL := os.Getenv("JAEGER_URL")
+	if jaegerURL == "" {
+		log.Fatal("JAEGER_URL is required")
+	}
+	// Initialize database
 	dbProvider := db.New(dbURL)
 
 	ctx := context.Background()
-	exporter, err := otlptracegrpc.New(ctx, otlptracegrpc.WithInsecure(), otlptracegrpc.WithEndpoint("localhost:4317"))
+	exporter, err := otlptracegrpc.New(ctx, otlptracegrpc.WithInsecure(), otlptracegrpc.WithEndpoint(jaegerURL))
 	if err != nil {
 		log.Fatalf("failed to create OTLP trace exporter: %v", err)
 	}
@@ -61,36 +76,55 @@ func main() {
 		trace.WithBatcher(exporter),
 		trace.WithResource(resource.NewWithAttributes(
 			semconv.SchemaURL,
-			semconv.ServiceNameKey.String("userd"),
+			semconv.ServiceNameKey.String(serviceName),
 		)),
 	)
 
+	defer func() {
+		tracerProvider.Shutdown(context.Background())
+	}()
+
 	otel.SetTracerProvider(tracerProvider)
 
+	// Create OpenTelemetry gRPC stats handler
 	serverHandler := otelgrpc.NewServerHandler(
 		otelgrpc.WithTracerProvider(tracerProvider),
 	)
+	reg.MustRegister(grpcMetrics)
+	// Create a new gRPC server
 	server := grpc.NewServer(
 		grpc.StatsHandler(serverHandler),
+		grpc.ChainUnaryInterceptor(
+			grpcMetrics.UnaryServerInterceptor(),
+		),
+		grpc.ChainStreamInterceptor(
+			grpcMetrics.StreamServerInterceptor(),
+		),
 	)
-
-	//Register UserService with gRPC
-	//Register UserService with gRPC
-	UserService := service.New(
+	// Register UserService with gRPC
+	userService := service.New(
 		service.Config{
 			JWTSecret: jwtSecret,
 		},
 		service.Dependencies{
-			DBProvider: dbProvider,
+			DBProvider:    dbProvider,
+			TraceProvider: tracerProvider,
 		})
-	userpb.RegisterUserServiceServer(server, UserService)
+	userpb.RegisterUserServiceServer(server, userService)
 
 	// Start gRPC server
 	listener, err := net.Listen("tcp", ":50051")
 	if err != nil {
 		log.Fatalf("Failed to listen: %v", err)
 	}
-	log.Println("gRPC Server is running on port 50051...")
+	// Start Prometheus HTTP server
+	go func() {
+		http.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+		log.Println("Prometheus metrics server running on port", metricsPort)
+		log.Fatal(http.ListenAndServe(metricsPort, nil))
+	}()
+	reflection.Register(server)
+	log.Println("gRPC Server is running on port 50051")
 	if err := server.Serve(listener); err != nil {
 		log.Fatalf("Failed to serve: %v", err)
 	}
